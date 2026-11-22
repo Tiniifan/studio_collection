@@ -6,7 +6,7 @@ bl_info = {
     "category": "Mesh",
     "description": "Reduce mesh faces with quadric error edge collapses and split the meshes that use too many bones, keeping animations",
     "author": "Tinifan",
-    "version": (1, 3, 0),
+    "version": (1, 4, 0),
     "blender": (2, 80, 2),
     "location": "3D View > Object > Optimize the model for studio_eleven",
     "warning": "",

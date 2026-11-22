@@ -13,7 +13,7 @@ import bmesh
 import bpy
 
 from .bone_split import MAX_BONES, split_by_bones
-from .simplify import DEFAULT_MAX_ERROR, MeshData, simplify_mesh
+from .simplify import AUTO_TOLERANCE, DEFAULT_MAX_ERROR, MeshData, simplify_mesh
 
 def _triangulate(mesh):
     if all(len(polygon.vertices) == 3 for polygon in mesh.polygons):
@@ -81,8 +81,8 @@ def _read(mesh, groups_object):
 
     return data, loop_vertices
 
-def reduce_mesh(mesh, objects, max_error=DEFAULT_MAX_ERROR):
-    """Simplify a mesh datablock used by objects. Returns (triangles before, after)."""
+def reduce_mesh(mesh, objects, max_error=None):
+    """Simplify a mesh datablock used by objects (max_error None: automatic). Returns (triangles before, after)."""
     _triangulate(mesh)
     groups_object = next((obj for obj in objects if obj.vertex_groups), None)
     data, loop_vertices = _read(mesh, groups_object)
@@ -295,6 +295,11 @@ class STUDIOOPTIMIZER_OT_optimize_model(bpy.types.Operator):
         name="Reduce Faces", default=True,
         description="Simplify the meshes with quadric error edge collapses (triangles only, animations are kept)")
 
+    automatic: bpy.props.BoolProperty(
+        name="Automatic", default=True,
+        description="Remove as many faces as possible while the shape and the texturing stay within %.2f %% of the "
+                    "mesh size (the gap Level-5 left between its Victory Road and 3DS models)" % (AUTO_TOLERANCE * 100))
+
     max_error: bpy.props.FloatProperty(
         name="Max Error", default=DEFAULT_MAX_ERROR, min=0.0001, max=1.0, precision=4, step=0.1,
         description="Largest allowed error, as a fraction of each mesh size. Higher removes more faces")
@@ -318,6 +323,10 @@ class STUDIOOPTIMIZER_OT_optimize_model(bpy.types.Operator):
 
         row = layout.row()
         row.enabled = self.reduce_faces
+        row.prop(self, "automatic")
+
+        row = layout.row()
+        row.enabled = self.reduce_faces and not self.automatic
         row.prop(self, "max_error")
 
         layout.prop(self, "split_bones")
@@ -338,7 +347,7 @@ class STUDIOOPTIMIZER_OT_optimize_model(bpy.types.Operator):
             total_before = total_after = 0
 
             for mesh, mesh_objects in users.values():
-                before, after = reduce_mesh(mesh, mesh_objects, self.max_error)
+                before, after = reduce_mesh(mesh, mesh_objects, None if self.automatic else self.max_error)
                 total_before += before
                 total_after += after
 

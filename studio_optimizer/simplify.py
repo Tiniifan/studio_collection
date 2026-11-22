@@ -28,6 +28,21 @@ BORDER_WEIGHT = 4.0
 MIN_NORMAL_COS = 0.25
 # Maximum L1 difference between the bone weights of merged vertices
 SKIN_TOLERANCE = 0.2
+# Islands of at most this many triangles (a quad or two, often a thin effect line) are left as they are
+SMALL_ISLAND_TRIANGLES = 4
+
+# Automatic mode (max_error=None): the largest max_error whose result stays within AUTO_TOLERANCE of the original.
+# The deviation is the 95th percentile of the distance of the original vertices and triangle centers to the
+# simplified surface, in the space of the quadrics (position, UVs x UV_WEIGHT, color x COLOR_WEIGHT), as a fraction
+# of the bounding box diagonal: the UVs sliding on the surface count, not only the shape.
+# Calibration (Victory Road effect meshes against their Inazuma Eleven GO 3DS versions, 128 pairs of 20 techniques):
+# 56 of 124 effect meshes are exact subdivisions of the 3DS mesh (deviation under 0.05 %, found back by the
+# simplifier), the remodelled ones lie 0.96 % away (median), the characters 0.86 % (elephant) to 3.3 % (dragon).
+# 0.45 % stays under every remodelling Level-5 accepted.
+AUTO_TOLERANCE = 0.0045
+AUTO_MIN_ERROR = 0.001
+AUTO_MAX_ERROR = 0.2
+AUTO_STEPS = 9
 
 MANIFOLD, BORDER, SEAM, LOCKED = range(4)
 
@@ -63,6 +78,36 @@ def _normal(points):
 
     return (uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx)
 
+def _point_triangle_distance(p, a, b, c):
+    """Distance of each point p[i] to the triangle (a[i], b[i], c[i]), in any dimension: closest point by the
+    Voronoi regions of the triangle (C. Ericson, "Real-Time Collision Detection", 2005, 5.1.5)."""
+    ab, ac = b - a, c - a
+    d1, d2 = np.einsum("ij,ij->i", ab, p - a), np.einsum("ij,ij->i", ac, p - a)
+    d3, d4 = np.einsum("ij,ij->i", ab, p - b), np.einsum("ij,ij->i", ac, p - b)
+    d5, d6 = np.einsum("ij,ij->i", ab, p - c), np.einsum("ij,ij->i", ac, p - c)
+    va, vb, vc = d3 * d6 - d5 * d4, d5 * d2 - d1 * d6, d1 * d4 - d3 * d2
+
+    def ratio(numerator, denominator):
+        return numerator / np.where(np.abs(denominator) < 1e-30, 1e-30, denominator)
+
+    total = va + vb + vc
+    closest = a + ab * ratio(vb, total)[:, None] + ac * ratio(vc, total)[:, None]
+
+    # Edges, then vertices: a later region wins
+    regions = (
+        ((vc <= 0) & (d1 >= 0) & (d3 <= 0), a + ab * ratio(d1, d1 - d3)[:, None]),
+        ((vb <= 0) & (d2 >= 0) & (d6 <= 0), a + ac * ratio(d2, d2 - d6)[:, None]),
+        ((va <= 0) & (d4 >= d3) & (d5 >= d6), b + (c - b) * ratio(d4 - d3, (d4 - d3) + (d5 - d6))[:, None]),
+        ((d1 <= 0) & (d2 <= 0), a),
+        ((d3 >= 0) & (d4 <= d3), b),
+        ((d6 >= 0) & (d5 <= d6), c),
+    )
+
+    for mask, point in regions:
+        closest[mask] = point[mask]
+
+    return np.linalg.norm(p - closest, axis=1)
+
 class _Simplifier:
     def __init__(self, mesh):
         self.mesh = mesh
@@ -77,6 +122,7 @@ class _Simplifier:
         self._weld()
         self._build_topology()
         self._build_quadrics()
+        self._build_probes()
 
     def _skins(self):
         mesh = self.mesh
@@ -237,6 +283,44 @@ class _Simplifier:
                 self.quadric_b[wedge, :3] += weight * distance * normal
                 self.quadric_c[wedge] += weight * distance * distance
 
+    def _build_probes(self):
+        """Points of the original surface that measure the deviation: every vertex and every triangle center, in the
+        space of the quadrics. Each one is owned by a vertex and follows it through the collapses."""
+        owners = sorted(set(self.wedge_of))
+        vectors = [self.vectors[wedge] for wedge in owners]
+
+        for wedges in self.triangles:
+            vectors.append(self.vectors[wedges].mean(axis=0))
+            owners.append(wedges[0])
+
+        self.probe_vectors = np.asarray(vectors) if vectors else np.zeros((0, self.vectors.shape[1]))
+        self.owned = {}
+
+        for index, owner in enumerate(owners):
+            self.owned.setdefault(owner, []).append(index)
+
+    def deviation(self):
+        """Distance of every probe to the simplified surface around the vertex that owns it (an upper bound of the
+        distance to the whole surface), in the space of the quadrics, as a fraction of the bounding box diagonal."""
+        probes, triangles = [], []
+
+        for owner, indices in self.owned.items():
+            for triangle in self.position_triangles[self.position_of[owner]]:
+                if self.alive[triangle]:
+                    probes.extend(indices)
+                    triangles.extend([triangle] * len(indices))
+
+        distances = np.full(len(self.probe_vectors), np.inf)
+
+        if not probes:
+            return distances
+
+        corners = np.asarray([self.triangles[t] for t in triangles])
+        found = _point_triangle_distance(self.probe_vectors[probes], *(self.vectors[corners[:, i]] for i in range(3)))
+        np.minimum.at(distances, np.asarray(probes), found)
+
+        return distances
+
     def _wedges_at(self, position, triangle):
         return self.corners[triangle][position]
 
@@ -373,6 +457,10 @@ class _Simplifier:
         if len(shared) > len(edges[b]):
             return False
 
+        # When every triangle of a and b contains the edge, the collapse deletes the last triangle of the island
+        if not self.position_triangles[a] ^ self.position_triangles[b]:
+            return False
+
         # Remaining triangles must not flip or become degenerate
         position_b = self.points[self._any_wedge(b)]
 
@@ -436,12 +524,46 @@ class _Simplifier:
 
         return None
 
+    def _small_islands(self):
+        """Positions of the islands of at most SMALL_ISLAND_TRIANGLES triangles.
+
+        A thin quad (an effect line) is under the error limit across its whole width: collapses would turn it
+        into a sliver triangle, for a gain of one or two triangles.
+        """
+        parent = list(range(self.position_count))
+
+        def find(position):
+            while parent[position] != position:
+                parent[position] = parent[parent[position]]
+                position = parent[position]
+
+            return position
+
+        for index, corners in enumerate(self.corners):
+            if self.alive[index]:
+                first, *others = corners
+                for other in others:
+                    parent[find(other)] = find(first)
+
+        counts = {}
+
+        for index, corners in enumerate(self.corners):
+            if self.alive[index]:
+                root = find(next(iter(corners)))
+                counts[root] = counts.get(root, 0) + 1
+
+        return {position for position in range(self.position_count) if counts.get(find(position), 0) <= SMALL_ISLAND_TRIANGLES}
+
     def run(self, max_error):
         limit = max_error * max_error
         version = [0] * self.position_count
         heap = []
+        locked = self._small_islands()
 
         for position in range(self.position_count):
+            if position in locked:
+                continue
+
             best = self._best_collapse(position, limit)
 
             if best is not None:
@@ -507,6 +629,9 @@ class _Simplifier:
         self.position_triangles[a].clear()
 
         for wa, wb in mapping.items():
+            if wa in self.owned:
+                self.owned.setdefault(wb, []).extend(self.owned.pop(wa))
+
             self.quadric_version[wb] += 1
             self.quadric_a[wb] += self.quadric_a[wa]
             self.quadric_b[wb] += self.quadric_b[wa]
@@ -547,15 +672,65 @@ class _Simplifier:
 
         mesh.submeshes = submeshes
 
-def simplify_mesh(mesh, max_error=DEFAULT_MAX_ERROR):
-    """Simplify a MeshData in place. Returns (triangle count before, after)."""
+def _run(mesh, max_error):
+    simplifier = _Simplifier(mesh)
+    simplifier.run(max_error)
+    distances = simplifier.deviation()
+    finite = distances[np.isfinite(distances)]
+    error = float(np.quantile(finite, 0.95)) if len(finite) else 0.0
+
+    return simplifier, error
+
+def auto_max_error(mesh, tolerance=AUTO_TOLERANCE):
+    """(max_error, deviation, triangles) of the largest max_error whose result keeps the deviation within tolerance.
+
+    Dichotomy on a log scale between AUTO_MIN_ERROR and AUTO_MAX_ERROR. The mesh is not changed; (0, 0, triangle
+    count) when even AUTO_MIN_ERROR goes past the tolerance."""
+    import copy
+
+    def attempt(max_error):
+        simplifier, error = _run(copy.deepcopy(mesh), max_error)
+        return max_error, error, sum(simplifier.alive)
+
+    result = attempt(AUTO_MAX_ERROR)
+
+    if result[1] <= tolerance:
+        return result
+
+    low, high = np.log(AUTO_MIN_ERROR), np.log(AUTO_MAX_ERROR)
+    best = (0.0, 0.0, sum(len(triangles) for triangles in mesh.submeshes))
+
+    for _ in range(AUTO_STEPS):
+        middle = (low + high) / 2
+        result = attempt(float(np.exp(middle)))
+
+        if result[1] <= tolerance:
+            best, low = result, middle
+        else:
+            high = middle
+
+    return best
+
+def simplify_mesh(mesh, max_error=DEFAULT_MAX_ERROR, tolerance=AUTO_TOLERANCE):
+    """Simplify a MeshData in place. Returns (triangle count before, after).
+
+    max_error=None: automatic, the largest max_error whose deviation stays within tolerance (auto_max_error). The
+    max_error used and the deviation reached are kept in mesh.simplify_report."""
     before = sum(len(triangles) for triangles in mesh.submeshes)
+    mesh.simplify_report = {"max_error": max_error, "deviation": 0.0}
 
     if before < 2 or not mesh.positions:
         return before, before
 
-    simplifier = _Simplifier(mesh)
-    simplifier.run(max_error)
+    if max_error is None:
+        max_error = auto_max_error(mesh, tolerance)[0]
+        mesh.simplify_report["max_error"] = max_error
+
+        if max_error <= 0.0:
+            return before, before
+
+    simplifier, error = _run(mesh, max_error)
     simplifier.apply()
+    mesh.simplify_report["deviation"] = error
 
     return before, sum(len(triangles) for triangles in mesh.submeshes)
