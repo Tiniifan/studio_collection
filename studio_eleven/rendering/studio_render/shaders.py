@@ -48,7 +48,7 @@ vec2 studio_uv(vec2 uv, vec4 row_x, vec4 row_y) {
 
 # A vertex program of the game reads the UVs of the file (StudioRender keeps the V of Blender, 1 - v) and the rows of
 # unf_vtx_txt in the orientation of the 3DS textures, (u, v) given as (v, 1 - u); what it writes is read that way too.
-# Confirmed by a Citra trace of the uniforms (Ocean Birth particles), .docs/formats/animations.md
+# Confirmed by a Citra trace of the uniforms (Ocean Birth particles)
 NATIVE_UV_GLSL = """
 vec4 studio_file_uv(vec2 uv) {
     return vec4(uv.x, 1.0 - uv.y, 0.0, 1.0);

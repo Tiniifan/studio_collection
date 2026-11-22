@@ -43,7 +43,7 @@ from ...compression.best_compression import LEVEL5_COMPRESSIONS, get_best_compre
 #      and the size of the compressed tile table and tile data is estimated by best_compression (no compression is
 #      run). The lightest file wins, the order of CANDIDATES decides a tie.
 #
-# Measured on the textures of Inazuma Eleven GO Galaxy, Yo-kai Watch 1 and Yo-kai Watch 3 (see .docs/formats/xi.md).
+# Measured on the textures of Inazuma Eleven GO Galaxy, Yo-kai Watch 1 and Yo-kai Watch 3.
 #
 # Sources:
 #   - The 3DS texture formats (PICA200) and their layout: 3dbrew, "GPU/Internal Registers" (texture formats),

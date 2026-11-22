@@ -627,7 +627,7 @@ class AnimationManager:
         differentFrames = [unpack("<H", reader.read(2))[0] for i in range(node.FrameLength // 2)]
         frames = []
 
-        # Frame -> key index table: the game picks the key of a frame here, not in the key list (sub_17C864)
+        # Frame -> key index table: the game picks the key of a frame here, not in the key list
         reader.seek(tableHeader.KeyFrameOffset)
         frameTable = [unpack("<H", reader.read(2))[0] for i in range(node.DifferentFrameCount)]
         
