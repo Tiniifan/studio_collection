@@ -62,6 +62,21 @@ OUTPUTS = (
     ("NORMAL_QUATERNION", 6, "xyzw"),
 )
 
+# The registers the program writes, every one in its 4 components: the games write them all before end
+OUTPUT_REGISTERS = (
+    ("POSITION", 0),
+    ("COLOR", 1),
+    ("TEXCOORD0", 2),
+    ("TEXCOORD1", 3),
+    ("TEXCOORD2", 4),
+    ("VIEW", 5),
+    ("NORMAL_QUATERNION", 6),
+)
+
+# What the games write in the components the output table doesn't read: 0, and -1 for the w of the view vector
+UNREAD_COMPONENT = 0.0
+UNREAD_VIEW_COMPONENT = -1.0
+
 TYPE_WIDTHS = {
     "bool": 1,
     "int": 1,
@@ -1113,6 +1128,17 @@ class Reader:
 
         return node
 
+    def complete(self, node, values):
+        """The node as a vec4: the components after its own are the constants of values."""
+        parts = []
+        for component in range(self.graph.width(node)):
+            parts.append((node, component))
+
+        for value in values:
+            parts.append((self.graph.const([value]), 0))
+
+        return self.graph.combine(parts)
+
     def make_outputs(self):
         """The node of every output: position, color, texture coordinates, view vector and normal quaternion."""
         graph = self.graph
@@ -1130,6 +1156,7 @@ class Reader:
         # The lighting reads the vector from the vertex to the eye, the code gives the position in the camera space
         eye = self.get_written("var_prm", (0.0, 0.0, 0.0, 0.0))
         view = graph.unary("neg", graph.swizzle(eye, [0, 1, 2]))
+        view = self.complete(view, [UNREAD_VIEW_COMPONENT])
 
         normal = self.scopes[0].get("var_nrm")
         if normal is None or "node" not in normal:
@@ -1140,10 +1167,9 @@ class Reader:
         return {
             "POSITION": position,
             "COLOR": color,
-            "TEXCOORD0": graph.swizzle(texcoord0, [0, 1]),
-            "TEXCOORD0_W": graph.swizzle(texcoord0, [2]),
-            "TEXCOORD1": graph.swizzle(texcoord1, [0, 1]),
-            "TEXCOORD2": graph.swizzle(texcoord2, [0, 1]),
+            "TEXCOORD0": self.complete(graph.swizzle(texcoord0, [0, 1, 2]), [UNREAD_COMPONENT]),
+            "TEXCOORD1": self.complete(graph.swizzle(texcoord1, [0, 1]), [UNREAD_COMPONENT] * 2),
+            "TEXCOORD2": self.complete(graph.swizzle(texcoord2, [0, 1]), [UNREAD_COMPONENT] * 2),
             "VIEW": view,
             "NORMAL_QUATERNION": quaternion,
         }
@@ -1588,15 +1614,12 @@ class ProgramWriter:
     def write(self):
         self.find_readers()
 
-        for output in OUTPUTS:
-            output_type = output[0]
-            register = output[1]
-            mask = output[2]
+        for output_type, register in OUTPUT_REGISTERS:
             index = self.outputs[output_type]
 
             parts = []
-            for position, letter in enumerate(mask):
-                parts.append(("xyzw".index(letter), index, position))
+            for lane in range(4):
+                parts.append((lane, index, lane))
 
             self.write_parts({"kind": "o", "index": register}, parts, {("output", output_type)})
 
